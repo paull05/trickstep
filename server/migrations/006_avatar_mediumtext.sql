@@ -1,0 +1,2 @@
+ALTER TABLE player_profiles
+  MODIFY COLUMN avatar_uri MEDIUMTEXT DEFAULT NULL;

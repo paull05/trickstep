@@ -1,0 +1,139 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 38 60% 96%;
+    --foreground: 18 24% 18%;
+    --card: 40 100% 97%;
+    --card-foreground: 18 24% 18%;
+    --popover: 40 100% 97%;
+    --popover-foreground: 18 24% 18%;
+    --primary: 6 77% 60%;
+    --primary-foreground: 40 100% 97%;
+    --secondary: 36 55% 91%;
+    --secondary-foreground: 18 24% 18%;
+    --muted: 36 55% 91%;
+    --muted-foreground: 26 18% 45%;
+    --accent: 36 55% 91%;
+    --accent-foreground: 18 24% 18%;
+    --destructive: 6 66% 49%;
+    --destructive-foreground: 40 100% 97%;
+    --border: 33 35% 76%;
+    --input: 33 35% 76%;
+    --ring: 6 77% 60%;
+    --chart-1: 6 77% 60%;
+    --chart-2: 148 43% 43%;
+    --chart-3: 204 50% 49%;
+    --chart-4: 38 72% 52%;
+    --chart-5: 268 40% 60%;
+    --radius: 0.75rem;
+    --font-heading: "Figtree", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Figtree", ui-sans-serif, system-ui, sans-serif;
+    --font-display: "Bricolage Grotesque", "Figtree", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sidebar-background: 40 100% 97%;
+    --sidebar-foreground: 18 24% 18%;
+    --sidebar-primary: 6 77% 60%;
+    --sidebar-primary-foreground: 40 100% 97%;
+    --sidebar-accent: 36 55% 91%;
+    --sidebar-accent-foreground: 18 24% 18%;
+    --sidebar-border: 33 35% 76%;
+    --sidebar-ring: 6 77% 60%;
+  }
+
+  .dark {
+    --background: 38 60% 96%;
+    --foreground: 18 24% 18%;
+    --card: 40 100% 97%;
+    --card-foreground: 18 24% 18%;
+    --popover: 40 100% 97%;
+    --popover-foreground: 18 24% 18%;
+    --primary: 6 77% 60%;
+    --primary-foreground: 40 100% 97%;
+    --secondary: 36 55% 91%;
+    --secondary-foreground: 18 24% 18%;
+    --muted: 36 55% 91%;
+    --muted-foreground: 26 18% 45%;
+    --accent: 36 55% 91%;
+    --accent-foreground: 18 24% 18%;
+    --destructive: 6 66% 49%;
+    --destructive-foreground: 40 100% 97%;
+    --border: 33 35% 76%;
+    --input: 33 35% 76%;
+    --ring: 6 77% 60%;
+    --chart-1: 6 77% 60%;
+    --chart-2: 148 43% 43%;
+    --chart-3: 204 50% 49%;
+    --chart-4: 38 72% 52%;
+    --chart-5: 268 40% 60%;
+    --sidebar-background: 40 100% 97%;
+    --sidebar-foreground: 18 24% 18%;
+    --sidebar-primary: 6 77% 60%;
+    --sidebar-primary-foreground: 40 100% 97%;
+    --sidebar-accent: 36 55% 91%;
+    --sidebar-accent-foreground: 18 24% 18%;
+    --sidebar-border: 33 35% 76%;
+    --sidebar-ring: 6 77% 60%;
+  }
+}
+
+@layer base {
+  .auth-shell {
+    --background: 38 60% 96%;
+    --foreground: 18 24% 18%;
+    --card: 40 100% 97%;
+    --card-foreground: 18 24% 18%;
+    --popover: 40 100% 97%;
+    --popover-foreground: 18 24% 18%;
+    --primary: 6 77% 60%;
+    --primary-foreground: 40 100% 97%;
+    --secondary: 36 55% 91%;
+    --secondary-foreground: 18 24% 18%;
+    --muted: 36 55% 91%;
+    --muted-foreground: 26 18% 45%;
+    --accent: 36 55% 91%;
+    --accent-foreground: 18 24% 18%;
+    --destructive: 6 66% 49%;
+    --destructive-foreground: 40 100% 97%;
+    --border: 33 35% 76%;
+    --input: 33 35% 76%;
+    --ring: 6 77% 60%;
+    color: hsl(var(--foreground));
+  }
+
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground font-body;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior-y: none;
+  }
+}
+
+/* Scroll area that lives inside a panel, on its right edge. */
+.game-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(232, 93, 76, 0.45) rgba(58, 42, 36, 0.08);
+}
+
+.game-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.game-scroll::-webkit-scrollbar-track {
+  background: rgba(58, 42, 36, 0.07);
+  border-radius: 999px;
+}
+
+.game-scroll::-webkit-scrollbar-thumb {
+  background: rgba(232, 93, 76, 0.45);
+  border-radius: 999px;
+}
+
+.game-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(232, 93, 76, 0.75);
+}
