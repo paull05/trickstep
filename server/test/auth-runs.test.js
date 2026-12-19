@@ -239,3 +239,71 @@ test('daily reward is calculated by the server and cannot be claimed twice', asy
     await server.close();
   }
 });
+
+test('Google OAuth canonicalizes host mismatches and supports concurrent state cookies', async () => {
+  const originalInfo = console.info;
+  console.info = () => {};
+  const server = await startServer(silentPool);
+
+  try {
+    const mismatchRes = await fetch(`${server.baseUrl}/api/auth/google`, {
+      redirect: 'manual',
+    });
+    assert.equal(mismatchRes.status, 302);
+    const mismatchLocation = mismatchRes.headers.get('location') || '';
+    assert.match(mismatchLocation, /^http:\/\/localhost:5173\/api\/auth\/google\?canonical=1$/);
+
+    const firstStart = await fetch(`${server.baseUrl}/api/auth/google?canonical=1`, {
+      redirect: 'manual',
+    });
+    assert.equal(firstStart.status, 302);
+    const firstLocation = new URL(firstStart.headers.get('location'));
+    const firstState = firstLocation.searchParams.get('state');
+    assert.ok(firstState && firstState.length >= 16);
+    const firstCookieHeader = firstStart.headers.get('set-cookie') || '';
+    const firstCookiePair = firstCookieHeader.split(';')[0];
+
+    const secondStart = await fetch(`${server.baseUrl}/api/auth/google?canonical=1`, {
+      redirect: 'manual',
+      headers: { cookie: firstCookiePair },
+    });
+    assert.equal(secondStart.status, 302);
+    const secondLocation = new URL(secondStart.headers.get('location'));
+    const secondState = secondLocation.searchParams.get('state');
+    assert.ok(secondState && secondState !== firstState);
+    const combinedCookiePair = (secondStart.headers.get('set-cookie') || '').split(';')[0];
+
+    const cancelledFirst = await fetch(
+      `${server.baseUrl}/api/auth/google/callback?state=${encodeURIComponent(firstState)}&error=access_denied`,
+      {
+        redirect: 'manual',
+        headers: {
+          cookie: combinedCookiePair,
+          accept: 'text/html,application/xhtml+xml',
+        },
+      },
+    );
+    assert.equal(cancelledFirst.status, 302);
+    assert.equal(cancelledFirst.headers.get('location'), '/login?oauthError=cancelled');
+    const remainingCookiePair = (cancelledFirst.headers.get('set-cookie') || '').split(';')[0];
+    assert.ok(remainingCookiePair.includes(secondState));
+    assert.ok(!remainingCookiePair.includes(firstState));
+
+    const apiInvalid = await fetch(`${server.baseUrl}/api/auth/google/callback?state=stale-token`, {
+      redirect: 'manual',
+      headers: { accept: 'application/json' },
+    });
+    assert.equal(apiInvalid.status, 400);
+    assert.equal((await apiInvalid.json()).error.code, 'INVALID_OAUTH_STATE');
+
+    const browserInvalid = await fetch(`${server.baseUrl}/api/auth/google/callback?state=stale-token`, {
+      redirect: 'manual',
+      headers: { accept: 'text/html,application/xhtml+xml' },
+    });
+    assert.equal(browserInvalid.status, 302);
+    assert.equal(browserInvalid.headers.get('location'), '/login?oauthError=invalid_state');
+  } finally {
+    console.info = originalInfo;
+    await server.close();
+  }
+});

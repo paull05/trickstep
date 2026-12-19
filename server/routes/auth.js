@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
@@ -22,7 +23,10 @@ import { config } from '../config.js';
 
 const SESSION_DAYS = 7;
 const GOOGLE_STATE_COOKIE = 'trickstep_google_state';
+const GOOGLE_STATE_TTL_MS = 15 * 60 * 1000;
+const MAX_GOOGLE_STATES = 5;
 const MFA_PENDING_COOKIE = 'trickstep_mfa_pending';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 const registerSchema = z.object({
   email: z.string().trim().email().max(190).transform((value) => value.toLowerCase()),
@@ -72,14 +76,72 @@ function validationError(error) {
   };
 }
 
-function cookieOptions() {
+function isSecureRequest(request) {
+  const forwardedProto = String(request?.headers?.['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(request?.secure || forwardedProto === 'https');
+}
+
+function clearCookieOptions(request) {
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: SESSION_DAYS * 24 * 60 * 60 * 1000,
+    secure: process.env.NODE_ENV === 'production' && isSecureRequest(request),
     path: '/',
   };
+}
+
+function cookieOptions(request) {
+  return {
+    ...clearCookieOptions(request),
+    maxAge: SESSION_DAYS * 24 * 60 * 60 * 1000,
+  };
+}
+
+function stripPort(hostHeader) {
+  if (!hostHeader) return '';
+  if (hostHeader.startsWith('[')) {
+    const end = hostHeader.indexOf(']');
+    return end === -1 ? hostHeader.toLowerCase() : hostHeader.slice(0, end + 1).toLowerCase();
+  }
+  return hostHeader.split(':')[0].toLowerCase();
+}
+
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.has(String(hostname || '').toLowerCase());
+}
+
+function parseGoogleStates(rawValue) {
+  if (typeof rawValue !== 'string' || !rawValue) return [];
+  return rawValue
+    .split('.')
+    .map((entry) => entry.trim())
+    .filter((entry) => /^[A-Za-z0-9_-]{16,128}$/.test(entry));
+}
+
+function safeTokenEqual(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  const leftBuf = Buffer.from(left);
+  const rightBuf = Buffer.from(right);
+  if (leftBuf.length !== rightBuf.length) return false;
+  return timingSafeEqual(leftBuf, rightBuf);
+}
+
+function prefersHtmlNavigation(request) {
+  const accept = String(request?.headers?.accept || '').toLowerCase();
+  return accept.includes('text/html');
+}
+
+function sendOAuthError(request, response, statusCode, code, message, uiErrorCode = 'failed') {
+  if (prefersHtmlNavigation(request)) {
+    const params = new URLSearchParams({ oauthError: uiErrorCode });
+    return response.redirect(`/login?${params.toString()}`);
+  }
+  return response.status(statusCode).json({
+    error: { code, message },
+  });
 }
 
 function sessionMeta(request) {
@@ -315,7 +377,7 @@ export function createAuthRouter(pool) {
         detail: 'Account verified and signed in',
       });
 
-      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
+      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions(request));
       return response.json({ data: { verified: true, message: 'Email verified and signed in' } });
     } catch (error) {
       await connection.rollback().catch(() => {});
@@ -405,7 +467,7 @@ export function createAuthRouter(pool) {
           'INSERT INTO email_verification_tokens (id, user_id, token_hash, expires_at) VALUES (?, ?, ?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 10 MINUTE))',
           [newId(), user.id, hashValue(pendingToken)],
         );
-        response.cookie(MFA_PENDING_COOKIE, pendingToken, { ...cookieOptions(), maxAge: 10 * 60 * 1000 });
+        response.cookie(MFA_PENDING_COOKIE, pendingToken, { ...cookieOptions(request), maxAge: 10 * 60 * 1000 });
 
         const body = {
           data: {
@@ -446,7 +508,7 @@ export function createAuthRouter(pool) {
         detail: `Signed in as ${user.username || email}`,
       });
 
-      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
+      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions(request));
       return response.json({
         data: {
           user: {
@@ -594,8 +656,8 @@ export function createAuthRouter(pool) {
           : `Signed in with 2FA (${user.username || email})`,
       });
 
-      response.clearCookie(MFA_PENDING_COOKIE, { path: '/' });
-      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
+      response.clearCookie(MFA_PENDING_COOKIE, clearCookieOptions(request));
+      response.cookie(SESSION_COOKIE, sessionToken, cookieOptions(request));
       return response.json({
         data: {
           user: {
@@ -847,7 +909,7 @@ export function createAuthRouter(pool) {
         [request.params.sessionId, request.user.id],
       );
       if (request.params.sessionId === request.user.sessionId) {
-        response.clearCookie(SESSION_COOKIE, { path: '/' });
+        response.clearCookie(SESSION_COOKIE, clearCookieOptions(request));
       }
       return response.json({ data: { revoked: result.affectedRows > 0 } });
     } catch (error) {
@@ -858,17 +920,69 @@ export function createAuthRouter(pool) {
     }
   });
 
-  router.get('/google', async (_request, response) => {
+  router.get('/google', async (request, response) => {
     if (!config.google.clientId || !config.google.clientSecret) {
-      return response.status(503).json({
-        error: { code: 'GOOGLE_NOT_CONFIGURED', message: 'Google sign-in is not configured. Add Google OAuth credentials.' },
-      });
+      return sendOAuthError(
+        request,
+        response,
+        503,
+        'GOOGLE_NOT_CONFIGURED',
+        'Google sign-in is not configured. Add Google OAuth credentials.',
+        'unavailable',
+      );
+    }
+
+    let redirectUrl;
+    try {
+      redirectUrl = new URL(config.google.redirectUri);
+    } catch {
+      return sendOAuthError(
+        request,
+        response,
+        503,
+        'GOOGLE_NOT_CONFIGURED',
+        'Google OAuth redirect URI is misconfigured.',
+        'unavailable',
+      );
+    }
+
+    const incomingHost = String(request.headers['x-forwarded-host'] || request.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const targetHost = redirectUrl.host.toLowerCase();
+
+    if (incomingHost && incomingHost !== targetHost && request.query.canonical !== '1') {
+      const incomingHostname = stripPort(incomingHost);
+      const targetHostname = redirectUrl.hostname.toLowerCase();
+      const clientIp = normalizeIp(request);
+      const targetIsLoopback = isLoopbackHost(targetHostname);
+      const incomingIsSameMachine = isLoopbackHost(incomingHostname)
+        || isLoopbackHost(clientIp)
+        || (clientIp !== 'unknown' && incomingHostname === clientIp.toLowerCase());
+
+      if (targetIsLoopback && !incomingIsSameMachine) {
+        return sendOAuthError(
+          request,
+          response,
+          400,
+          'GOOGLE_LOCALHOST_ONLY',
+          'Google sign-in is configured for localhost only. Use email and password on remote LAN devices.',
+          'localhost_only',
+        );
+      }
+
+      const canonicalStartUrl = new URL('/api/auth/google', redirectUrl.origin);
+      canonicalStartUrl.searchParams.set('canonical', '1');
+      return response.redirect(canonicalStartUrl.toString());
     }
 
     const state = createOpaqueToken();
-    response.cookie(GOOGLE_STATE_COOKIE, state, {
-      ...cookieOptions(),
-      maxAge: 10 * 60 * 1000,
+    const existingStates = parseGoogleStates(request.cookies?.[GOOGLE_STATE_COOKIE]);
+    const nextStates = [...existingStates.filter((entry) => entry !== state).slice(-(MAX_GOOGLE_STATES - 1)), state];
+    response.cookie(GOOGLE_STATE_COOKIE, nextStates.join('.'), {
+      ...cookieOptions(request),
+      maxAge: GOOGLE_STATE_TTL_MS,
     });
 
     const authorizationUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -884,24 +998,59 @@ export function createAuthRouter(pool) {
   });
 
   router.get('/google/callback', async (request, response) => {
-    const state = request.cookies?.[GOOGLE_STATE_COOKIE];
-    if (!state || !request.query.state || state !== request.query.state) {
+    const queryState = typeof request.query.state === 'string' ? request.query.state : '';
+    const cookieStates = parseGoogleStates(request.cookies?.[GOOGLE_STATE_COOKIE]);
+    const matchedIndex = queryState
+      ? cookieStates.findIndex((candidate) => safeTokenEqual(candidate, queryState))
+      : -1;
+
+    if (matchedIndex === -1) {
       await recordAccessEvent(pool, request, {
         authMethod: 'google',
         outcome: 'failed',
         statusCode: 400,
         detail: 'Invalid or expired Google OAuth state',
       });
-      return response.status(400).json({
-        error: { code: 'INVALID_OAUTH_STATE', message: 'Google sign-in state is invalid or expired' },
-      });
+      return sendOAuthError(
+        request,
+        response,
+        400,
+        'INVALID_OAUTH_STATE',
+        'Google sign-in state is invalid or expired',
+        'invalid_state',
+      );
     }
-    response.clearCookie(GOOGLE_STATE_COOKIE, { path: '/' });
+
+    const remainingStates = cookieStates.filter((_, index) => index !== matchedIndex);
+    if (remainingStates.length) {
+      response.cookie(GOOGLE_STATE_COOKIE, remainingStates.join('.'), {
+        ...cookieOptions(request),
+        maxAge: GOOGLE_STATE_TTL_MS,
+      });
+    } else {
+      response.clearCookie(GOOGLE_STATE_COOKIE, clearCookieOptions(request));
+    }
+
+    if (request.query.error) {
+      return sendOAuthError(
+        request,
+        response,
+        400,
+        'GOOGLE_AUTH_CANCELLED',
+        'Google sign-in was cancelled',
+        'cancelled',
+      );
+    }
 
     if (!request.query.code) {
-      return response.status(400).json({
-        error: { code: 'GOOGLE_CODE_MISSING', message: 'Google did not return an authorization code' },
-      });
+      return sendOAuthError(
+        request,
+        response,
+        400,
+        'GOOGLE_CODE_MISSING',
+        'Google did not return an authorization code',
+        'failed',
+      );
     }
 
     const { ip, userAgent } = sessionMeta(request);
@@ -920,9 +1069,14 @@ export function createAuthRouter(pool) {
       });
       const tokens = await tokenResponse.json();
       if (!tokenResponse.ok || !tokens.id_token) {
-        return response.status(502).json({
-          error: { code: 'GOOGLE_TOKEN_FAILED', message: 'Google could not complete sign-in' },
-        });
+        return sendOAuthError(
+          request,
+          response,
+          502,
+          'GOOGLE_TOKEN_FAILED',
+          'Google could not complete sign-in',
+          'failed',
+        );
       }
 
       const infoResponse = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
@@ -930,9 +1084,14 @@ export function createAuthRouter(pool) {
       });
       const profile = await infoResponse.json();
       if (!infoResponse.ok || !profile.sub || !profile.email) {
-        return response.status(502).json({
-          error: { code: 'GOOGLE_PROFILE_FAILED', message: 'Google profile could not be verified' },
-        });
+        return sendOAuthError(
+          request,
+          response,
+          502,
+          'GOOGLE_PROFILE_FAILED',
+          'Google profile could not be verified',
+          'failed',
+        );
       }
 
       const email = String(profile.email).trim().toLowerCase();
@@ -945,9 +1104,14 @@ export function createAuthRouter(pool) {
           statusCode: 403,
           detail: 'Google account email is not verified',
         });
-        return response.status(403).json({
-          error: { code: 'GOOGLE_EMAIL_NOT_VERIFIED', message: 'The Google account email is not verified' },
-        });
+        return sendOAuthError(
+          request,
+          response,
+          403,
+          'GOOGLE_EMAIL_NOT_VERIFIED',
+          'The Google account email is not verified',
+          'email_unverified',
+        );
       }
 
       const connection = await pool.getConnection();
@@ -1016,7 +1180,7 @@ export function createAuthRouter(pool) {
             );
           }
           await connection.commit();
-          response.cookie(MFA_PENDING_COOKIE, pendingToken, { ...cookieOptions(), maxAge: 10 * 60 * 1000 });
+          response.cookie(MFA_PENDING_COOKIE, pendingToken, { ...cookieOptions(request), maxAge: 10 * 60 * 1000 });
           const params = new URLSearchParams({
             mfa: user.totp_enabled ? 'totp' : 'code',
             email,
@@ -1044,22 +1208,32 @@ export function createAuthRouter(pool) {
           detail: `Signed in via Google (${user.username || email})`,
         });
 
-        response.cookie(SESSION_COOKIE, sessionToken, cookieOptions());
+        response.cookie(SESSION_COOKIE, sessionToken, cookieOptions(request));
         return response.redirect('/');
       } catch (error) {
         await connection.rollback().catch(() => {});
         console.error('Google account provisioning failed:', error.code || 'unknown error');
-        return response.status(503).json({
-          error: { code: 'DATABASE_UNAVAILABLE', message: 'Google sign-in could not create or update the account' },
-        });
+        return sendOAuthError(
+          request,
+          response,
+          503,
+          'DATABASE_UNAVAILABLE',
+          'Google sign-in could not create or update the account',
+          'unavailable',
+        );
       } finally {
         connection.release();
       }
     } catch (error) {
       console.error('Google token exchange failed:', error.message);
-      return response.status(502).json({
-        error: { code: 'GOOGLE_CONNECTION_FAILED', message: 'Google sign-in could not be reached' },
-      });
+      return sendOAuthError(
+        request,
+        response,
+        502,
+        'GOOGLE_CONNECTION_FAILED',
+        'Google sign-in could not be reached',
+        'unavailable',
+      );
     }
   });
 
@@ -1069,7 +1243,7 @@ export function createAuthRouter(pool) {
       'UPDATE auth_sessions SET revoked_at = UTC_TIMESTAMP() WHERE token_hash = ?',
       [hashValue(token)],
     ).catch(() => {});
-    response.clearCookie(SESSION_COOKIE, { path: '/' });
+    response.clearCookie(SESSION_COOKIE, clearCookieOptions(request));
     return response.json({ data: { loggedOut: true } });
   });
 

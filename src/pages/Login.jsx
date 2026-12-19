@@ -18,11 +18,23 @@ import { toast } from "@/components/ui/use-toast";
 import { safeReturnTo } from "@/lib/authReturnTo";
 import TwoStepNote from "@/components/auth/TwoStepNote";
 
+const OAUTH_ERROR_MESSAGES = {
+  invalid_state: "Google sign-in session expired or started on a different host. Please try Continue with Google again.",
+  cancelled: "Google sign-in was cancelled.",
+  localhost_only: "Google sign-in only works on http://localhost:5173 on the host PC. Use email and password on other devices.",
+  email_unverified: "Your Google account email must be verified before signing in.",
+  failed: "Google sign-in could not be completed. Please try again.",
+  unavailable: "Google sign-in is temporarily unavailable. Please try again.",
+};
+
 export default function Login() {
   const [searchParams] = useSearchParams();
   const [email, setEmail] = useState(() => searchParams.get("email") || "");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(() => {
+    const oauthError = searchParams.get("oauthError");
+    return oauthError ? (OAUTH_ERROR_MESSAGES[oauthError] || OAUTH_ERROR_MESSAGES.failed) : "";
+  });
   const [loading, setLoading] = useState(false);
   const [stepMode, setStepMode] = useState(() => {
     const mfa = searchParams.get("mfa");
